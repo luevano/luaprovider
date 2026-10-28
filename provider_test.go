@@ -14,6 +14,7 @@ import (
 	"github.com/luevano/libmangal"
 	"github.com/luevano/libmangal/logger"
 	"github.com/luevano/libmangal/mangadata"
+	"github.com/luevano/libmangal/metadata"
 	"github.com/luevano/libmangal/progress"
 	"github.com/philippgille/gokv"
 	"github.com/philippgille/gokv/syncmap"
@@ -153,6 +154,9 @@ func TestChaptersAndMetadata(t *testing.T) {
 	}
 	if date := chapters[1].Info().Date; date.Year != 2021 || date.Month != 2 || date.Day != 3 {
 		t.Errorf("wrong date: %+v", date)
+	}
+	if date := chapters[0].Info().Date; date != (metadata.Date{}) {
+		t.Errorf("no date given, got %+v", date)
 	}
 
 	pages, err := p.ChapterPages(ctx, chapters[1])

@@ -14,7 +14,7 @@ type luaChapter struct {
 	Title           string  `lua:"title"`
 	URL             string  `lua:"url"`
 	Number          float32 `lua:"number"`
-	Date            string  `lua:"date"` // "YYYY-MM-DD", today if empty
+	Date            string  `lua:"date"` // "YYYY-MM-DD", none if empty
 	ScanlationGroup string  `lua:"scanlation_group"`
 	// Unavailable: Why it can't be downloaded (e.g. "external"), empty if it can.
 	Unavailable string `lua:"unavailable"`

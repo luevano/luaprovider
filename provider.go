@@ -446,15 +446,16 @@ func (p *provider) ChapterPages(
 	return pages, nil
 }
 
-// parseDate parses a "YYYY-MM-DD" date, today if it's empty or invalid.
+// parseDate parses a "YYYY-MM-DD" date, none if it's empty or invalid (as mangoprovider:
+// ComicInfo then takes the manga's start date, a made-up today would look real).
 func (p *provider) parseDate(date string) metadata.Date {
-	parsed := time.Now()
-	if date != "" {
-		var err error
-		if parsed, err = time.Parse(time.DateOnly, date); err != nil {
-			p.log.Log("invalid chapter date %q, using today: %s", date, err)
-			parsed = time.Now()
-		}
+	if date == "" {
+		return metadata.Date{}
+	}
+	parsed, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		p.log.Log("invalid chapter date %q, left out: %s", date, err)
+		return metadata.Date{}
 	}
 	return metadata.Date{Year: parsed.Year(), Month: int(parsed.Month()), Day: parsed.Day()}
 }
