@@ -72,7 +72,11 @@ func TestGetPageImageRetriesRateLimits(t *testing.T) {
 }
 
 func TestPageHeaders(t *testing.T) {
-	received := make(chan http.Header, 2)
+	defer func(w time.Duration) { pageRetryWait = w }(pageRetryWait)
+	pageRetryWait = time.Millisecond
+
+	// the image, then the broken one with its retries
+	received := make(chan http.Header, 2+pageRetries)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- r.Header.Clone()
 		if r.URL.Path == "/broken.png" {
@@ -129,5 +133,8 @@ end
 	}
 	if h := <-received; h.Get("Referer") != "https://site/ch1" {
 		t.Errorf("default referer: got %q, wanted the chapter url", h.Get("Referer"))
+	}
+	if n := len(received); n != pageRetries {
+		t.Errorf("500: %d retries, want %d", n, pageRetries)
 	}
 }
