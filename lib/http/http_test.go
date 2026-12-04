@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/luevano/libmangal"
 	"github.com/luevano/luaprovider/lib"
 	luahttp "github.com/luevano/luaprovider/lib/http"
 	"github.com/luevano/luaprovider/util"
@@ -55,6 +56,36 @@ get("POST")
 	}
 	if got := userAgent.Load(); got != "test-agent" {
 		t.Errorf("wanted the default user agent, got %v", got)
+	}
+}
+
+// under libmangal.Fresh a cached GET is asked again and its answer replaces the cached one
+func TestSendFresh(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, hits.Add(1))
+	}))
+	defer server.Close()
+
+	L := lua.NewState()
+	defer L.Close()
+	lib.Preload(L, lib.DefaultOptions())
+	get := fmt.Sprintf(`body = require("sdk").http.request("GET", %q):send():body()`, server.URL)
+	for _, step := range []struct {
+		ctx  context.Context
+		want string
+	}{
+		{context.Background(), "1"},
+		{libmangal.Fresh(context.Background()), "2"},
+		{context.Background(), "2"},
+	} {
+		L.SetContext(step.ctx)
+		if err := L.DoString(get); err != nil {
+			t.Fatal(err)
+		}
+		if got := L.GetGlobal("body").String(); got != step.want {
+			t.Errorf("got %s, want %s", got, step.want)
+		}
 	}
 }
 

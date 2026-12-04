@@ -115,7 +115,7 @@ func requestSend(L *lua.LState, client *http.Client, store gokv.Store, flare *fl
 	}
 
 	key, cacheable := cacheKey(request)
-	if cacheable {
+	if cacheable && !libmangal.IsFresh(ctx) {
 		if response, found := cachedResponse(store, key, request); found {
 			if debug != nil {
 				debug("%s %s cached", request.Method, netutil.RedactURL(request.URL))
