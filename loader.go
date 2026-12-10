@@ -29,8 +29,8 @@ type Options struct {
 	// UserAgent to use for all HTTP requests.
 	UserAgent string
 
-	// CacheStore returns a gokv.Store implementation for use as a cache storage.
-	CacheStore func(dbName, bucketName string) (gokv.Store, error)
+	// CacheStore opens the provider's cache, its http responses (libmangal.CacheHTTP).
+	CacheStore lm.CacheStoreFunc
 
 	// PackagePaths is a list of optional extra package paths.
 	PackagePaths []string
@@ -149,7 +149,7 @@ func (l loader) load(ctx context.Context) (_ *provider, err error) {
 	res := &resources{}
 
 	// opened once, closed with the provider
-	store, err := options.CacheStore(l.info.ID, l.info.ID)
+	store, err := options.CacheStore(l.info.ID, string(lm.CacheHTTP))
 	if err != nil {
 		return nil, fmt.Errorf("open cache: %w", err)
 	}
