@@ -13,6 +13,7 @@ import (
 var (
 	ErrNotFound    = netutil.ErrNotFound
 	ErrRateLimited = netutil.ErrRateLimited
+	ErrSiteDown    = netutil.ErrSiteDown
 )
 
 // Error is a response with an error status other than 429 (see RateLimitError), raised by
@@ -40,7 +41,13 @@ func (e *Error) Error() string {
 }
 
 func (e *Error) Is(target error) bool {
-	return e.StatusCode == http.StatusNotFound && target == ErrNotFound
+	switch target {
+	case ErrNotFound:
+		return e.StatusCode == http.StatusNotFound
+	case ErrSiteDown:
+		return e.StatusCode >= 500
+	}
+	return false
 }
 
 // RateLimitError is a 429 response, raised by send (no script wants to handle a rate limit

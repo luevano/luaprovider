@@ -155,3 +155,15 @@ assert(not ok and tostring(err):find("body over 4 bytes"), tostring(err))
 		t.Fatal(err)
 	}
 }
+
+func TestErrorMatchesSentinels(t *testing.T) {
+	for _, c := range []struct {
+		status         int
+		notFound, down bool
+	}{{404, true, false}, {403, false, false}, {500, false, true}, {503, false, true}} {
+		err := error(&luahttp.Error{Method: "GET", URL: "u", StatusCode: c.status})
+		if errors.Is(err, libmangal.ErrNotFound) != c.notFound || errors.Is(err, libmangal.ErrSiteDown) != c.down {
+			t.Errorf("%d: not found %v, site down %v", c.status, errors.Is(err, libmangal.ErrNotFound), errors.Is(err, libmangal.ErrSiteDown))
+		}
+	}
+}
