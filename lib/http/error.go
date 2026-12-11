@@ -14,6 +14,7 @@ var (
 	ErrNotFound    = netutil.ErrNotFound
 	ErrRateLimited = netutil.ErrRateLimited
 	ErrSiteDown    = netutil.ErrSiteDown
+	ErrChallenged  = netutil.ErrChallenged
 )
 
 // Error is a response with an error status other than 429 (see RateLimitError), raised by
@@ -21,6 +22,8 @@ var (
 type Error struct {
 	Method, URL string
 	StatusCode  int
+	// Challenged is a Cloudflare challenge (a 403 or 503 with cf-mitigated: challenge).
+	Challenged bool
 }
 
 // NewError is the error for a response with an error status: a *RateLimitError for 429, else
@@ -33,7 +36,9 @@ func NewError(request *http.Request, response *http.Response) error {
 			RetryAfter: netutil.RetryAfter(response.Header.Get("Retry-After")),
 		}
 	}
-	return &Error{Method: request.Method, URL: request.URL.String(), StatusCode: response.StatusCode}
+	challenged := (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusServiceUnavailable) &&
+		response.Header.Get("Cf-Mitigated") == "challenge"
+	return &Error{Method: request.Method, URL: request.URL.String(), StatusCode: response.StatusCode, Challenged: challenged}
 }
 
 func (e *Error) Error() string {
@@ -46,6 +51,8 @@ func (e *Error) Is(target error) bool {
 		return e.StatusCode == http.StatusNotFound
 	case ErrSiteDown:
 		return e.StatusCode >= 500
+	case ErrChallenged:
+		return e.Challenged
 	}
 	return false
 }

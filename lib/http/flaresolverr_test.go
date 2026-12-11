@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luevano/libmangal"
+	"github.com/luevano/libmangal/progress"
 	"github.com/luevano/luaprovider/lib"
 	luahttp "github.com/luevano/luaprovider/lib/http"
 	"github.com/luevano/luaprovider/util"
@@ -117,5 +119,31 @@ func TestFlareSolverrNotConfigured(t *testing.T) {
 	err := util.GoError(L.DoString(`require("sdk").http.request("GET", "https://site.test"):flaresolverr()`))
 	if !errors.Is(err, luahttp.ErrNoFlareSolverr) {
 		t.Fatalf("wanted ErrNoFlareSolverr, got %v", err)
+	}
+}
+
+type failingFlareSolverr struct{}
+
+func (failingFlareSolverr) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("challenge not solved")
+}
+
+// TestFlareSolverrChallenge: a request through FlareSolverr reports a challenge, its
+// failure matches libmangal.ErrChallenged.
+func TestFlareSolverrChallenge(t *testing.T) {
+	L := lua.NewState()
+	defer L.Close()
+	options := lib.DefaultOptions()
+	options.FlareSolverr = func() http.RoundTripper { return failingFlareSolverr{} }
+	lib.Preload(L, options)
+	var challenges int
+	L.SetContext(progress.WithReporter(context.Background(), func(s progress.Status) {
+		if s.Challenge {
+			challenges++
+		}
+	}))
+	err := util.GoError(L.DoString(`require("sdk").http.request("GET", "https://site.test"):flaresolverr():send()`))
+	if !errors.Is(err, libmangal.ErrChallenged) || challenges != 1 {
+		t.Fatalf("got %v and %d challenge statuses, want ErrChallenged and 1", err, challenges)
 	}
 }

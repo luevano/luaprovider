@@ -166,4 +166,15 @@ func TestErrorMatchesSentinels(t *testing.T) {
 			t.Errorf("%d: not found %v, site down %v", c.status, errors.Is(err, libmangal.ErrNotFound), errors.Is(err, libmangal.ErrSiteDown))
 		}
 	}
+	request := httptest.NewRequest(http.MethodGet, "https://site.test", nil)
+	for _, c := range []struct {
+		status     int
+		mitigated  string
+		challenged bool
+	}{{403, "challenge", true}, {503, "challenge", true}, {403, "", false}, {404, "challenge", false}} {
+		response := &http.Response{StatusCode: c.status, Header: http.Header{"Cf-Mitigated": {c.mitigated}}}
+		if err := luahttp.NewError(request, response); errors.Is(err, libmangal.ErrChallenged) != c.challenged {
+			t.Errorf("%d cf-mitigated %q: challenged %v", c.status, c.mitigated, !c.challenged)
+		}
+	}
 }

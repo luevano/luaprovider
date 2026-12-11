@@ -14,6 +14,7 @@ import (
 
 	"github.com/luevano/libmangal"
 	"github.com/luevano/libmangal/netutil"
+	"github.com/luevano/libmangal/progress"
 	"github.com/luevano/luaprovider/util"
 	"github.com/philippgille/gokv"
 	lua "github.com/yuin/gopher-lua"
@@ -128,8 +129,14 @@ func requestSend(L *lua.LState, client *http.Client, store gokv.Store, flare *fl
 		client = flare.get()
 	}
 
+	if viaFlareSolverr(request) {
+		progress.Report(ctx, progress.Status{Message: "cloudflare challenge on " + request.URL.Host + ", solving with flaresolverr", Minor: true, Challenge: true})
+	}
 	response, err := client.Do(request)
 	if err != nil {
+		if viaFlareSolverr(request) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: flaresolverr: %w", ErrChallenged, err)
+		}
 		util.Raise(L, fmt.Errorf("http send %s %s: %w", request.Method, request.URL, err))
 		return 0
 	}
