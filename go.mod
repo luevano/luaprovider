@@ -10,7 +10,7 @@ require (
 	github.com/go-rod/rod v0.116.2
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/luevano/gopher-luadoc v0.3.7
-	github.com/luevano/libmangal v0.34.1
+	github.com/luevano/libmangal v0.36.0
 	github.com/philippgille/gokv v0.7.0
 	github.com/philippgille/gokv/syncmap v0.7.0
 	github.com/robertkrimen/otto v0.5.1
