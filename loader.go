@@ -10,6 +10,7 @@ import (
 	lm "github.com/luevano/libmangal"
 	"github.com/luevano/libmangal/logger"
 	"github.com/luevano/libmangal/netutil"
+	"github.com/luevano/luaprovider/lib/headless"
 	luahttp "github.com/luevano/luaprovider/lib/http"
 	"github.com/luevano/luaprovider/lib/options"
 	"github.com/philippgille/gokv"
@@ -56,7 +57,17 @@ type Options struct {
 	// Debug logs what doesn't go through HTTPClient: cache hits, FlareSolverr requests and
 	// headless page loads, in netutil.LoggingTransport's format. Nothing if nil.
 	Debug func(format string, a ...any)
+
+	// Headless: Optional, makes the provider's headless browser (sdk.headless), e.g. a
+	// context in a browser shared with the app's other providers (mangoprovider's
+	// rod.NewContext). Called on a script's first headless.browser() and again after
+	// browser:close(); acquired by the call that uses it, released when the call ends. Nil:
+	// the provider launches its own browser, closed once unused for 3 minutes.
+	Headless func(log *logger.ProviderLogger) HeadlessContext
 }
+
+// HeadlessContext is a provider's headless browser, see Options.Headless.
+type HeadlessContext = headless.Context
 
 // FilterOptions are the same as mangoprovider's.
 type FilterOptions = options.Filter
@@ -176,6 +187,7 @@ func (l loader) load(ctx context.Context) (_ *provider, err error) {
 		NRet:    0,
 		Protect: true,
 	})
+	res.callEnded()
 	if err != nil {
 		return nil, callError(ctx, err)
 	}

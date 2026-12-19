@@ -18,16 +18,37 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
+// own: The library with the provider's own browser, and what ends a call.
+func own(t *testing.T, L *lua.LState) (endCall func(), tracked *[]io.Closer) {
+	t.Helper()
+	tracked = &[]io.Closer{}
+	L.SetGlobal("headless", NewLib(Options{
+		Track:     func(c io.Closer) { *tracked = append(*tracked, c) },
+		Log:       t.Logf,
+		AfterCall: func(fn func()) { endCall = fn },
+	}).Value(L))
+	L.SetContext(context.Background())
+	t.Cleanup(func() {
+		for _, c := range *tracked {
+			_ = c.Close()
+		}
+	})
+	return endCall, tracked
+}
+
+// ownOf: The provider's own browser behind the script's.
+func ownOf(L *lua.LState, name string) *ownBrowser {
+	return L.GetGlobal(name).(*lua.LUserData).Value.(*browser).ctx.(*ownBrowser)
+}
+
 func TestBrowserCloseCleansUp(t *testing.T) {
 	if testing.Short() || launcher.NewBrowser().Validate() != nil {
 		t.Skip("needs rod's chromium already downloaded")
 	}
 
-	var tracked []io.Closer
 	L := lua.NewState()
 	defer L.Close()
-	L.SetGlobal("headless", Lib(func(c io.Closer) { tracked = append(tracked, c) }, t.Logf, func(context.Context, string) {}, nil).Value(L))
-	L.SetContext(context.Background())
+	_, tracked := own(t, L)
 	if err := L.DoString(`browser = headless.browser() again = headless.browser()`); err != nil {
 		t.Fatal(err)
 	}
@@ -35,12 +56,13 @@ func TestBrowserCloseCleansUp(t *testing.T) {
 	if again := L.GetGlobal("again").(*lua.LUserData).Value.(*browser); again != b {
 		t.Error("a second headless.browser() should return the live browser")
 	}
-	dir := b.launcher.Get(flags.UserDataDir)
+	first := ownOf(L, "browser")
+	dir := first.launcher.Get(flags.UserDataDir)
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("user data dir: %v", err)
 	}
-	if len(tracked) != 1 || tracked[0] != io.Closer(b) {
-		t.Fatalf("the browser should be tracked, got %v", tracked)
+	if len(*tracked) != 1 || (*tracked)[0] != io.Closer(b) {
+		t.Fatalf("the browser should be tracked, got %v", *tracked)
 	}
 
 	if err := L.DoString(`browser:close()`); err != nil {
@@ -50,17 +72,62 @@ func TestBrowserCloseCleansUp(t *testing.T) {
 		t.Errorf("user data dir %s left behind: %v", dir, err)
 	}
 	// closed again with the provider
-	if err := tracked[0].Close(); err != nil {
+	if err := (*tracked)[0].Close(); err != nil {
 		t.Errorf("second close: %v", err)
 	}
 
 	if err := L.DoString(`after = headless.browser()`); err != nil {
 		t.Fatal(err)
 	}
-	if after := L.GetGlobal("after").(*lua.LUserData).Value.(*browser); after == b || len(tracked) != 2 {
+	if ownOf(L, "after") == first || len(*tracked) != 1 {
 		t.Error("after close, headless.browser() should start a new browser")
 	}
-	tracked[1].Close()
+}
+
+// the own browser is closed once unused for idleTimeout, never while a call holds it, and
+// started again by the next call
+func TestOwnIdleClose(t *testing.T) {
+	if testing.Short() || launcher.NewBrowser().Validate() != nil {
+		t.Skip("needs rod's chromium already downloaded")
+	}
+	defer func(timeout time.Duration) { idleTimeout = timeout }(idleTimeout)
+	idleTimeout = 300 * time.Millisecond
+
+	L := lua.NewState()
+	defer L.Close()
+	endCall, _ := own(t, L)
+	if err := L.DoString(`browser = headless.browser()`); err != nil {
+		t.Fatal(err)
+	}
+	o := ownOf(L, "browser")
+	o.mu.Lock()
+	dir := o.launcher.Get(flags.UserDataDir)
+	o.mu.Unlock()
+	time.Sleep(2 * idleTimeout)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("closed while a call holds it: %v", err)
+	}
+
+	endCall()
+	time.Sleep(2 * idleTimeout)
+	o.mu.Lock()
+	closed := o.browser == nil
+	o.mu.Unlock()
+	if !closed {
+		t.Fatal("the idle browser wasn't closed")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("user data dir %s left behind: %v", dir, err)
+	}
+
+	if err := L.DoString(`headless.browser()`); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.browser == nil {
+		t.Error("the next call should start it again")
+	}
 }
 
 func TestPages(t *testing.T) {
@@ -126,26 +193,25 @@ func TestCrashedBrowserIsReplaced(t *testing.T) {
 		t.Skip("needs rod's chromium already downloaded")
 	}
 
-	var tracked []io.Closer
 	L := lua.NewState()
 	defer L.Close()
-	defer func() {
-		for _, c := range tracked {
-			_ = c.Close()
-		}
-	}()
-	L.SetGlobal("headless", Lib(func(c io.Closer) { tracked = append(tracked, c) }, t.Logf, func(context.Context, string) {}, nil).Value(L))
-	L.SetContext(context.Background())
+	endCall, _ := own(t, L)
 	if err := L.DoString(`browser = headless.browser()`); err != nil {
 		t.Fatal(err)
 	}
-	b := L.GetGlobal("browser").(*lua.LUserData).Value.(*browser)
-	b.launcher.Kill()
+	o := ownOf(L, "browser")
+	o.mu.Lock()
+	crashed := o.browser
+	o.launcher.Kill()
+	o.mu.Unlock()
+	endCall()
 
-	if err := L.DoString(`again = headless.browser()`); err != nil {
+	if err := L.DoString(`headless.browser()`); err != nil {
 		t.Fatal(err)
 	}
-	if again := L.GetGlobal("again").(*lua.LUserData).Value.(*browser); again == b || len(tracked) != 2 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.browser == nil || o.browser == crashed {
 		t.Error("a crashed browser should be replaced by a new one")
 	}
 }

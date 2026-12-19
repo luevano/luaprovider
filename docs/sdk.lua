@@ -1320,7 +1320,7 @@ local headless = {}
 local headless_browser = {}
 
 
---- Close the browser, else it's closed with the provider. The next headless.browser() starts a new one
+--- Close the browser, else it's closed with the provider (or once unused for a few minutes, the next use starts it again). The next headless.browser() starts a new one
 function headless_browser:close()
 end
 
@@ -1374,7 +1374,7 @@ end
 function headless_element:input(text)
 end
 
---- The provider's headless browser, started on the first call and shared until it's closed
+--- The provider's headless browser, started on the first call and shared until it's closed. Its cookies and storage are its own
 --- @return headless_browser browser headless browser instance
 function headless.browser()
 end

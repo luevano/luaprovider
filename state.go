@@ -13,6 +13,7 @@ import (
 	lm "github.com/luevano/libmangal"
 	"github.com/luevano/libmangal/logger"
 	"github.com/luevano/luaprovider/lib"
+	"github.com/luevano/luaprovider/lib/headless"
 	luahttp "github.com/luevano/luaprovider/lib/http"
 	"github.com/luevano/luaprovider/util"
 	"github.com/philippgille/gokv"
@@ -39,6 +40,10 @@ func newState(options Options, settings []lm.ProviderSetting, values map[string]
 		injectLib(state)
 	}
 
+	var newHeadless func() headless.Context
+	if options.Headless != nil {
+		newHeadless = func() headless.Context { return options.Headless(log) }
+	}
 	lib.Preload(state, &lib.Options{
 		HTTPClient:    options.HTTPClient,
 		RateLimiter:   limiter,
@@ -52,6 +57,8 @@ func newState(options Options, settings []lm.ProviderSetting, values map[string]
 		SettingValues: values,
 		FlareSolverr:  options.FlareSolverr,
 		Debug:         options.Debug,
+		Headless:      newHeadless,
+		AfterCall:     resources.afterCall,
 	})
 
 	pkg := state.GetGlobal("package").(*lua.LTable)
@@ -182,6 +189,24 @@ func confinedPath(dir, rel string) (string, error) {
 type resources struct {
 	mu      sync.Mutex
 	closers []io.Closer
+	// run when each call ends
+	calls []func()
+}
+
+func (r *resources) afterCall(fn func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, fn)
+}
+
+// callEnded: A call of the provider (the script's load too) ended.
+func (r *resources) callEnded() {
+	r.mu.Lock()
+	calls := r.calls
+	r.mu.Unlock()
+	for _, fn := range calls {
+		fn()
+	}
 }
 
 func (r *resources) track(closer io.Closer) {

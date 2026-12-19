@@ -56,6 +56,12 @@ type Options struct {
 	// Debug logs what doesn't go through HTTPClient (cache hits, FlareSolverr requests,
 	// headless page loads), nothing if nil.
 	Debug func(format string, a ...any)
+	// Headless: Optional, makes the headless library's browser (e.g. a context in a browser
+	// shared with other providers), see headless.Options.NewContext. Nil: its own browser.
+	Headless func() headless.Context
+	// AfterCall: Optional, registers a func to run when each call of the provider ends (the
+	// headless browser is released then), see headless.Options.AfterCall.
+	AfterCall func(func())
 }
 
 func DefaultOptions() *Options {
@@ -89,7 +95,14 @@ func Lib(L *lua.LState, options *Options) *luadoc.Lib {
 			timeLib.Lib(),
 			urls.Lib(),
 			encoding.Lib(L),
-			headless.Lib(options.Track, options.Log, options.Status, options.Debug),
+			headless.NewLib(headless.Options{
+				Track:      options.Track,
+				Log:        options.Log,
+				Status:     options.Status,
+				Debug:      options.Debug,
+				NewContext: options.Headless,
+				AfterCall:  options.AfterCall,
+			}),
 			httpLib.Lib(httpLib.Options{
 				HTTPClient:   options.RateLimiter.Client(options.HTTPClient),
 				CacheStore:   options.CacheStore,

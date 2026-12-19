@@ -20,24 +20,166 @@ import (
 
 const browserTypeName = libName + "_browser"
 
-// browser is a launched browser, closed by the script or with the provider.
+// Context is a provider's headless browser, e.g. a context of its own in a browser shared
+// with other providers.
+type Context interface {
+	// Acquire returns the browser, launched if needed; it's used until release is called
+	// (more than once is fine), e.g. not closed for being idle. ctx cancels the launch, not
+	// the launched browser.
+	Acquire(ctx context.Context) (browser *rod.Browser, release func(), err error)
+	// Close disposes it, Acquire fails after it.
+	Close() error
+}
+
+// browser is the script's headless browser: a Context, acquired by the call that uses it and
+// released when the call ends.
 type browser struct {
-	*rod.Browser
-	launcher  *launcher.Launcher
-	closeOnce sync.Once
-	closeErr  error
+	newContext func() Context
+	track      func(io.Closer)
+	tracked    bool
+
+	// nil until used, and once closed
+	ctx Context
+	// acquired by the running call
+	current *rod.Browser
+	release func()
+}
+
+// get: The browser for the running call, acquired on its first use (a new Context after
+// Close).
+func (b *browser) get(ctx context.Context) (*rod.Browser, error) {
+	if b.current != nil {
+		return b.current, nil
+	}
+	if b.ctx == nil {
+		b.ctx = b.newContext()
+		if !b.tracked {
+			b.track(b)
+			b.tracked = true
+		}
+	}
+	current, release, err := b.ctx.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b.current, b.release = current, release
+	return current, nil
+}
+
+// endCall releases the browser acquired by the call that ended.
+func (b *browser) endCall() {
+	if b.release != nil {
+		b.release()
+	}
+	b.current, b.release = nil, nil
+}
+
+// Close disposes the Context, the next use makes a new one.
+func (b *browser) Close() error {
+	b.endCall()
+	if b.ctx == nil {
+		return nil
+	}
+	err := b.ctx.Close()
+	b.ctx = nil
+	return err
+}
+
+// idleTimeout: How long the provider's own browser stays open unused.
+var idleTimeout = 3 * time.Minute
+
+// ownBrowser is the provider's own browser when the app doesn't give a shared one (see
+// mangoprovider's scraper/headless/rod, which closes its own browser the same way):
+// launched on the first Acquire, closed once unused for idleTimeout.
+type ownBrowser struct {
+	log    func(string, ...any)
+	status func(context.Context, string)
+
+	mu       sync.Mutex
+	browser  *rod.Browser
+	launcher *launcher.Launcher
+	inUse    int
+	lastUse  time.Time
+	idle     *time.Timer
+}
+
+func (o *ownBrowser) Acquire(ctx context.Context) (*rod.Browser, func(), error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// a crashed chromium is replaced, not handed out again
+	if o.browser != nil {
+		if _, err := o.browser.Context(ctx).Timeout(5 * time.Second).Version(); err != nil {
+			_ = o.close()
+		}
+	}
+	if o.browser == nil {
+		l, u, err := launch(ctx, o.log, o.status)
+		if err != nil {
+			return nil, nil, err
+		}
+		// the browser outlives the call, its connection doesn't take the call's ctx
+		b := rod.New().ControlURL(u)
+		if err := b.Connect(); err != nil {
+			l.Kill()
+			cleanup(l)
+			return nil, nil, err
+		}
+		o.browser, o.launcher = b, l
+	}
+	o.inUse++
+	return o.browser, sync.OnceFunc(o.release), nil
+}
+
+func (o *ownBrowser) release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.inUse--
+	o.lastUse = time.Now()
+	if o.inUse > 0 || o.browser == nil {
+		return
+	}
+	if o.idle != nil {
+		o.idle.Stop()
+	}
+	o.idle = time.AfterFunc(idleTimeout, o.closeIdle)
+}
+
+func (o *ownBrowser) closeIdle() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// used since the timer was set (a later timer is set)
+	if o.inUse > 0 || time.Since(o.lastUse) < idleTimeout {
+		return
+	}
+	o.log("closing the headless browser, unused for %s", idleTimeout)
+	_ = o.close()
 }
 
 // Close closes the browser, kills it if it doesn't exit and removes its user data dir.
-func (b *browser) Close() error {
-	b.closeOnce.Do(func() {
-		b.closeErr = b.Browser.Close()
-		if b.closeErr != nil {
-			b.launcher.Kill()
-		}
-		cleanup(b.launcher)
-	})
-	return b.closeErr
+func (o *ownBrowser) Close() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.close()
+}
+
+// close: Close with o.mu held.
+func (o *ownBrowser) close() error {
+	if o.idle != nil {
+		o.idle.Stop()
+	}
+	if o.browser == nil {
+		return nil
+	}
+	err := o.browser.Close()
+	if err != nil {
+		o.launcher.Kill()
+	}
+	cleanup(o.launcher)
+	o.browser, o.launcher = nil, nil
+	return err
 }
 
 // cleanup waits for the browser to exit (killed if it takes too long) and removes its user
@@ -62,40 +204,12 @@ func cleanup(l *launcher.Launcher) {
 	}
 }
 
-// sharedBrowser is the provider's browser, each one is a whole chromium. A provider's lua
-// state runs one call at a time, no lock needed.
-type sharedBrowser struct {
-	live *browser
-}
-
-// newNewBrowser: Browsers are tracked so they're closed with the provider.
-func newNewBrowser(shared *sharedBrowser, track func(io.Closer), log func(string, ...any), status func(context.Context, string)) lua.LGFunction {
+func newBrowser(b *browser) lua.LGFunction {
 	return func(state *lua.LState) int {
-		if shared.live != nil {
-			// a crashed chromium is replaced, not handed out again
-			if _, err := shared.live.Context(state.Context()).Timeout(5 * time.Second).Version(); err == nil {
-				util.Push(state, shared.live, browserTypeName)
-				return 1
-			}
-			_ = shared.live.Close()
-			shared.live = nil
-		}
-		l, u, err := launch(state.Context(), log, status)
-		if err != nil {
+		if _, err := b.get(state.Context()); err != nil {
 			util.Raise(state, fmt.Errorf("headless browser: %w", err))
 			return 0
 		}
-		// the browser outlives the call, its connection doesn't take the call's ctx
-		b := &browser{Browser: rod.New().ControlURL(u), launcher: l}
-		if err := b.Connect(); err != nil {
-			l.Kill()
-			cleanup(l)
-			util.Raise(state, fmt.Errorf("headless browser: %w", err))
-			return 0
-		}
-		track(b)
-		shared.live = b
-
 		util.Push(state, b, browserTypeName)
 		return 1
 	}
@@ -142,7 +256,7 @@ func (l logger) Println(vs ...any) {
 
 func browserPage(debug func(string, ...any)) lua.LGFunction {
 	return func(state *lua.LState) int {
-		browser := util.Check[*browser](state, 1)
+		b := util.Check[*browser](state, 1)
 		URL := state.CheckString(2)
 		if err := checkURL(URL); err != nil {
 			util.Raise(state, fmt.Errorf("headless page %s: %w", URL, err))
@@ -150,8 +264,12 @@ func browserPage(debug func(string, ...any)) lua.LGFunction {
 		}
 
 		start := time.Now()
-		// the browser can outlive a call, each operation uses the context of the current one
-		page, err := browser.Context(state.Context()).Page(proto.TargetCreateTarget{URL: URL})
+		browser, err := b.get(state.Context())
+		var page *rod.Page
+		if err == nil {
+			// the browser can outlive a call, each operation uses the context of the current one
+			page, err = browser.Context(state.Context()).Page(proto.TargetCreateTarget{URL: URL})
+		}
 		if err == nil {
 			if err = page.WaitLoad(); err != nil {
 				page.Close()
@@ -168,15 +286,10 @@ func browserPage(debug func(string, ...any)) lua.LGFunction {
 	}
 }
 
-func browserClose(shared *sharedBrowser) lua.LGFunction {
-	return func(state *lua.LState) int {
-		browser := util.Check[*browser](state, 1)
-		if shared.live == browser {
-			shared.live = nil
-		}
-		if err := browser.Close(); err != nil {
-			util.Raise(state, fmt.Errorf("headless browser close: %w", err))
-		}
-		return 0
+func browserClose(state *lua.LState) int {
+	b := util.Check[*browser](state, 1)
+	if err := b.Close(); err != nil {
+		util.Raise(state, fmt.Errorf("headless browser close: %w", err))
 	}
+	return 0
 }

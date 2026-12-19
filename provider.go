@@ -142,6 +142,7 @@ func (p *provider) lock(ctx context.Context) (_ context.Context, unlock func(), 
 	return ctx, func() {
 		stop()
 		cancel()
+		p.resources.callEnded()
 		<-p.sem
 	}, nil
 }
