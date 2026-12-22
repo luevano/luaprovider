@@ -18,6 +18,8 @@ type luaChapter struct {
 	ScanlationGroup string  `lua:"scanlation_group"`
 	// Unavailable: Why it can't be downloaded (e.g. "external"), empty if it can.
 	Unavailable string `lua:"unavailable"`
+	// ExternalURL: Where it's read when the provider only links to it, see mangadata.ChapterInfo.
+	ExternalURL string `lua:"external_url"`
 
 	date   metadata.Date
 	volume *luaVolume
@@ -48,5 +50,6 @@ func (c *luaChapter) Info() mangadata.ChapterInfo {
 		Date:            c.date,
 		ScanlationGroup: c.ScanlationGroup,
 		Unavailable:     c.Unavailable,
+		ExternalURL:     c.ExternalURL,
 	}
 }

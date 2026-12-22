@@ -38,7 +38,7 @@ function VolumeChapters(volume)
 		{title = "Prologue"},
 		{title = "One", number = 1, date = "2021-02-03"},
 		{title = "Extra"},
-		{title = "Official", number = 2, unavailable = "external"},
+		{title = "Official", number = 2, unavailable = "external", external_url = "https://other/2"},
 	}
 end
 
@@ -151,6 +151,9 @@ func TestChaptersAndMetadata(t *testing.T) {
 		if info.Number != want[i].number || info.Unavailable != want[i].unavailable {
 			t.Errorf("chapter %q: wanted %v %q, got %v %q", info.Title, want[i].number, want[i].unavailable, info.Number, info.Unavailable)
 		}
+	}
+	if link := chapters[3].Info().ExternalURL; link != "https://other/2" {
+		t.Errorf("external url: got %q", link)
 	}
 	if date := chapters[1].Info().Date; date.Year != 2021 || date.Month != 2 || date.Day != 3 {
 		t.Errorf("wrong date: %+v", date)
